@@ -1,6 +1,5 @@
-
 import { useEffect, useState } from "react";
-import { io } from "socket.io-client";
+
 import api from "./api.js";
 
 const groups = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
@@ -10,14 +9,13 @@ const initialAuth = {
   email: "",
   password: "",
   role: "both",
-  bloodGroup: "O+",
+  bloodGroup: "",
   city: "",
   phone: "",
-  locationConsent: false,
 };
 
 const initialRequest = {
-  bloodGroup: "O+",
+  bloodGroup: "",
   units: 1,
   hospital: "",
   hospitalAddress: "",
@@ -41,11 +39,15 @@ export default function App() {
   async function loadRequests() {
     try {
       const { data } = await api.get("/requests");
-      setRequests(Array.isArray(data) ? data : []);
+      setRequests(data);
+      setRequestDetails({});
+      setSelectedRequest((old) =>
+        old ? data.find((r) => r._id === old._id) || null : null,
+      );
     } catch (err) {
       setMessage(
         err.response?.data?.message ||
-          "Could not load requests. Check the API connection."
+          "Could not load requests. Check the API connection.",
       );
     }
   }
@@ -77,43 +79,45 @@ export default function App() {
     } catch (err) {
       setMessage(
         err.response?.data?.message ||
-          "Could not load the full request details."
+          "Could not load the full request details.",
       );
     }
   }
 
   useEffect(() => {
+    if (sessionStorage.getItem("bloodlink_token")) {
+      api
+        .get("/auth/me")
+        .then(({ data }) => setUser(data.user))
+        .catch(() =>
+          setMessage("Could not restore your account. Refresh to retry."),
+        );
+    }
     loadRequests();
   }, []);
-
   useEffect(() => {
-    if (!user) return undefined;
-
-    loadNotifications();
-
-    const socket = io(
-      import.meta.env.VITE_SOCKET_URL || "http://localhost:5000",
-      {
-        auth: {
-          token: localStorage.getItem("bloodlink_token"),
-        },
-      }
-    );
-
-    socket.on("notification:new", (notification) => {
-      setNotifications((old) =>
-        [notification, ...old].slice(0, 20)
-      );
-
-      setMessage(
-        `${notification.title}: ${notification.message}`
-      );
-
+    if (user) loadNotifications();
+    const refresh = () => {
+      if (document.hidden) return;
       loadRequests();
-    });
-
-    return () => socket.disconnect();
-  }, [user]);
+      if (user) loadNotifications();
+    };
+    const timer = setInterval(refresh, 30000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [user?.id]);
+  useEffect(() => {
+    if (selectedRequest)
+      document.getElementById("selected-request")?.scrollIntoView();
+  }, [selectedRequest?._id]);
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 5500);
+    return () => clearTimeout(timer);
+  }, [message]);
 
   function updateForm(e) {
     const { name, value, checked, type } = e.target;
@@ -137,8 +141,7 @@ export default function App() {
     setMessage("");
 
     try {
-      const endpoint =
-        mode === "register" ? "/auth/register" : "/auth/login";
+      const endpoint = mode === "register" ? "/auth/register" : "/auth/login";
 
       const payload =
         mode === "register"
@@ -150,17 +153,17 @@ export default function App() {
 
       const { data } = await api.post(endpoint, payload);
 
-      localStorage.setItem("bloodlink_token", data.token);
+      sessionStorage.setItem("bloodlink_token", data.token);
       setUser(data.user);
-      setMessage(
-        `Welcome${data.user.name ? `, ${data.user.name}` : ""}!`
-      );
+      setForm(initialAuth);
+      setSelectedRequest(null);
+      setMessage(`Welcome${data.user.name ? `, ${data.user.name}` : ""}!`);
 
       await loadRequests();
     } catch (err) {
       setMessage(
         err.response?.data?.message ||
-          "Unable to sign in. Check your details and API connection."
+          "Unable to sign in. Check your details and API connection.",
       );
     } finally {
       setBusy(false);
@@ -185,16 +188,13 @@ export default function App() {
       });
 
       setMessage(
-        `Request posted. ${data.potentialDonorsNotified ?? 0} potential donor(s) notified.`
+        `Request posted. ${data.potentialDonorsNotified ?? 0} potential donor(s) notified.`,
       );
 
       setRequest(initialRequest);
       await loadRequests();
     } catch (err) {
-      setMessage(
-        err.response?.data?.message ||
-          "Could not post the request."
-      );
+      setMessage(err.response?.data?.message || "Could not post the request.");
     } finally {
       setBusy(false);
     }
@@ -212,14 +212,11 @@ export default function App() {
       }));
 
       setMessage(
-        `Availability set to ${
-          data.available ? "available" : "unavailable"
-        }.`
+        `Availability set to ${data.available ? "available" : "unavailable"}.`,
       );
     } catch (err) {
       setMessage(
-        err.response?.data?.message ||
-          "Complete your donor profile first."
+        err.response?.data?.message || "Complete your donor profile first.",
       );
     }
   }
@@ -246,6 +243,12 @@ export default function App() {
   }
 
   async function acceptRequest(id) {
+    if (
+      !window.confirm(
+        "Share your name, email and optional phone with this requester until the request closes?",
+      )
+    )
+      return;
     setBusy(true);
     setMessage("");
 
@@ -254,14 +257,13 @@ export default function App() {
 
       setMessage(
         data.message ||
-          "Request matched. Open the details to view available contact information."
+          "Request matched. Open the details to view available contact information.",
       );
 
       await refreshAfterAction(id);
     } catch (err) {
       setMessage(
-        err.response?.data?.message ||
-          "Could not accept this request."
+        err.response?.data?.message || "Could not accept this request.",
       );
     } finally {
       setBusy(false);
@@ -270,7 +272,7 @@ export default function App() {
 
   async function markFulfilled(id) {
     const confirmed = window.confirm(
-      "Confirm that this request has been completed after coordinating with the donor and hospital?"
+      "Confirm that this request has been completed after coordinating with the donor and hospital?",
     );
 
     if (!confirmed) return;
@@ -284,8 +286,7 @@ export default function App() {
       await refreshAfterAction(id);
     } catch (err) {
       setMessage(
-        err.response?.data?.message ||
-          "Could not update the request."
+        err.response?.data?.message || "Could not update the request.",
       );
     } finally {
       setBusy(false);
@@ -304,8 +305,7 @@ export default function App() {
       await refreshAfterAction(id);
     } catch (err) {
       setMessage(
-        err.response?.data?.message ||
-          "Could not cancel this request."
+        err.response?.data?.message || "Could not cancel this request.",
       );
     } finally {
       setBusy(false);
@@ -313,8 +313,12 @@ export default function App() {
   }
 
   function logout() {
-    localStorage.removeItem("bloodlink_token");
+    sessionStorage.removeItem("bloodlink_token");
     setUser(null);
+    setForm(initialAuth);
+    setRequest(initialRequest);
+    setRequests([]);
+    loadRequests();
     setNotifications([]);
     setSelectedRequest(null);
     setRequestDetails({});
@@ -346,9 +350,7 @@ export default function App() {
 
         {person.phone && (
           <>
-            <a href={`tel:${person.phone}`}>
-              Call: {person.phone}
-            </a>
+            <a href={`tel:${person.phone}`}>Call: {person.phone}</a>
 
             <a
               href={whatsappUrl(person.phone)}
@@ -361,9 +363,7 @@ export default function App() {
         )}
 
         {person.email && (
-          <a href={`mailto:${person.email}`}>
-            Email: {person.email}
-          </a>
+          <a href={`mailto:${person.email}`}>Email: {person.email}</a>
         )}
 
         {!person.phone && !person.email && (
@@ -396,11 +396,10 @@ export default function App() {
             <button
               type="button"
               className="button secondary small"
-              onClick={() =>
-                setMode((old) =>
-                  old === "register" ? "login" : "register"
-                )
-              }
+              onClick={() => {
+                setMode((old) => (old === "register" ? "login" : "register"));
+                document.getElementById("join").scrollIntoView();
+              }}
             >
               {mode === "register" ? "Sign in" : "Create account"}
             </button>
@@ -413,7 +412,7 @@ export default function App() {
           <div className="hero-copy">
             <span className="eyebrow">
               <span className="pulse"></span>
-              COMMUNITY-POWERED DONOR NETWORK
+              COMMUNITY DEMO · USE FICTIONAL DATA
             </span>
 
             <h1>
@@ -423,13 +422,12 @@ export default function App() {
             </h1>
 
             <p>
-              Help connect people who need blood with potential donors
-              in their community. Every willing donor can make a
-              difference.
+              Help connect people who need blood with potential donors in their
+              community. Every willing donor can make a difference.
             </p>
 
             <div className="hero-actions">
-              <a className="button primary" href="#request">
+              <a className="button primary" href={user ? "#request" : "#join"}>
                 Request blood ↗
               </a>
               <a className="button outline" href="#join">
@@ -438,7 +436,7 @@ export default function App() {
             </div>
 
             <div className="trust-note">
-              ✦ Built around consent, care, and community
+              For urgent needs, contact a hospital or blood bank directly.
             </div>
           </div>
 
@@ -484,7 +482,7 @@ export default function App() {
         </section>
 
         {message && (
-          <div className="notice" role="status">
+          <div className="notice" role="status" onClick={() => setMessage("")}>
             {message}
           </div>
         )}
@@ -500,8 +498,7 @@ export default function App() {
                   : "Welcome back"}
             </h2>
             <p>
-              A few details help people find potential donors in their
-              city.
+              A few details help people find potential donors in their city.
             </p>
           </div>
 
@@ -510,19 +507,20 @@ export default function App() {
               <div>
                 <h3>You're signed in, {user.name}.</h3>
                 <p>
-                  Only mark yourself available when you are genuinely
-                  willing to be contacted.
+                  Only mark yourself available when you are genuinely willing to
+                  be contacted.
                 </p>
 
-                {notifications.length > 0 && (
-                  <p>
-                    <b>Recent notifications:</b>{" "}
-                    {notifications
-                      .slice(0, 3)
-                      .map((n) => n.title)
-                      .join(" · ")}
-                  </p>
-                )}
+                {notifications.slice(0, 5).map((n) => (
+                  <button
+                    type="button"
+                    key={n._id}
+                    className="alert-link"
+                    onClick={() => openRequestDetails(n.request)}
+                  >
+                    {n.title} · {n.message} ↗
+                  </button>
+                ))}
               </div>
 
               {["donor", "both"].includes(user.role) && (
@@ -587,11 +585,7 @@ export default function App() {
                 <>
                   <label>
                     I'm joining as
-                    <select
-                      name="role"
-                      value={form.role}
-                      onChange={updateForm}
-                    >
+                    <select name="role" value={form.role} onChange={updateForm}>
                       <option value="both">Donor and requester</option>
                       <option value="donor">Donor</option>
                       <option value="requester">Requester</option>
@@ -602,9 +596,13 @@ export default function App() {
                     Blood group
                     <select
                       name="bloodGroup"
+                      required
                       value={form.bloodGroup}
                       onChange={updateForm}
                     >
+                      <option value="" disabled>
+                        Select group
+                      </option>
                       {groups.map((group) => (
                         <option key={group}>{group}</option>
                       ))}
@@ -615,6 +613,8 @@ export default function App() {
                     City
                     <input
                       name="city"
+                      required
+                      minLength="2"
                       value={form.city}
                       onChange={updateForm}
                       maxLength="100"
@@ -633,24 +633,18 @@ export default function App() {
                     />
                   </label>
 
-                  <label className="consent span-two">
-                    <input
-                      name="locationConsent"
-                      type="checkbox"
-                      checked={form.locationConsent}
-                      onChange={updateForm}
-                    />
-                    I consent to location-based matching if I provide
-                    coordinates later. Coordinates are not collected by
-                    this form.
-                  </label>
+                  <p className="span-two">
+                    When a request is accepted, both participants can see each
+                    other's name, email and optional phone number until the
+                    request closes. Use fictional details for this demo.
+                  </p>
                 </>
               )}
 
               <div className="form-footer">
                 <p>
-                  Use BloodLink respectfully. Do not post patient
-                  diagnoses or unnecessary sensitive details.
+                  Use BloodLink respectfully. Do not post patient diagnoses or
+                  unnecessary sensitive details.
                 </p>
 
                 <button
@@ -674,101 +668,114 @@ export default function App() {
             <span className="eyebrow">ASK FOR HELP</span>
             <h2>Post a blood request</h2>
             <p>
-              Share the hospital and city so potential donors can see
-              the request.
+              Hospital, city, blood group and units appear publicly. Only
+              matched participants see notes and address. Never include patient
+              information.
             </p>
           </div>
 
-          <form className="panel form-grid" onSubmit={submitRequest}>
-            <label>
-              Blood group needed
-              <select
-                name="bloodGroup"
-                value={request.bloodGroup}
-                onChange={updateRequest}
-              >
-                {groups.map((group) => (
-                  <option key={group}>{group}</option>
-                ))}
-              </select>
-            </label>
+          {!user ? (
+            <a className="button secondary" href="#join">
+              Sign in or register to post
+            </a>
+          ) : user.role === "donor" ? (
+            <p>Donor accounts can respond to requests on the board below.</p>
+          ) : (
+            <form className="panel form-grid" onSubmit={submitRequest}>
+              <label>
+                Blood group needed
+                <select
+                  name="bloodGroup"
+                  required
+                  value={request.bloodGroup}
+                  onChange={updateRequest}
+                >
+                  <option value="" disabled>
+                    Select group
+                  </option>
+                  {groups.map((group) => (
+                    <option key={group}>{group}</option>
+                  ))}
+                </select>
+              </label>
 
-            <label>
-              Units requested
-              <input
-                name="units"
-                type="number"
-                min="1"
-                max="10"
-                value={request.units}
-                onChange={updateRequest}
-                required
-              />
-            </label>
+              <label>
+                Units requested
+                <input
+                  name="units"
+                  type="number"
+                  min="1"
+                  max="10"
+                  value={request.units}
+                  onChange={updateRequest}
+                  required
+                />
+              </label>
 
-            <label className="span-two">
-              Hospital / blood bank
-              <input
-                name="hospital"
-                value={request.hospital}
-                onChange={updateRequest}
-                required
-                minLength="2"
-                maxLength="180"
-                placeholder="Hospital name"
-              />
-            </label>
+              <label className="span-two">
+                Hospital / blood bank
+                <input
+                  name="hospital"
+                  value={request.hospital}
+                  onChange={updateRequest}
+                  required
+                  minLength="2"
+                  maxLength="180"
+                  placeholder="Hospital name"
+                />
+              </label>
 
-            <label className="span-two">
-              Hospital full address (optional)
-              <input
-                name="hospitalAddress"
-                value={request.hospitalAddress}
-                onChange={updateRequest}
-                maxLength="300"
-                placeholder="Area, road, landmark, or hospital address"
-              />
-            </label>
+              <label className="span-two">
+                Hospital full address (optional)
+                <input
+                  name="hospitalAddress"
+                  value={request.hospitalAddress}
+                  onChange={updateRequest}
+                  maxLength="300"
+                  placeholder="Area, road, landmark, or hospital address"
+                />
+              </label>
 
-            <label>
-              City
-              <input
-                name="city"
-                value={request.city}
-                onChange={updateRequest}
-                required
-                minLength="2"
-                maxLength="100"
-                placeholder="City"
-              />
-            </label>
+              <label>
+                City
+                <input
+                  name="city"
+                  value={request.city}
+                  onChange={updateRequest}
+                  required
+                  minLength="2"
+                  maxLength="100"
+                  placeholder="City"
+                />
+              </label>
 
-            <label>
-              Additional information (optional)
-              <input
-                name="notes"
-                value={request.notes}
-                onChange={updateRequest}
-                maxLength="500"
-                placeholder="Do not include sensitive patient details"
-              />
-            </label>
+              <label>
+                Additional information (optional)
+                <input
+                  name="notes"
+                  value={request.notes}
+                  onChange={updateRequest}
+                  maxLength="500"
+                  placeholder="Do not include sensitive patient details"
+                />
+              </label>
 
-            <div className="form-footer">
-              <p>
-                For urgent needs, contact the hospital or blood bank
-                directly. Posting does not guarantee a donor.
-              </p>
+              <div className="form-footer">
+                <p>
+                  For urgent needs, contact the hospital or blood bank directly.
+                  Posting does not guarantee a donor.
+                </p>
 
-              <button
-                className="button primary"
-                type="submit"
-                disabled={busy}
-              >
-                {busy ? "Please wait…" : "Post request →"}
-              </button>
-            </div>
-          </form>
+                <button
+                  className="button primary"
+                  type="submit"
+                  disabled={busy}
+                >
+                  {busy ? "Please wait…" : "Post request →"}
+                </button>
+              </div>
+            </form>
+          )}
         </section>
 
         <section className="section listings">
@@ -850,6 +857,7 @@ export default function App() {
                     {user &&
                       ["donor", "both"].includes(user.role) &&
                       status === "open" &&
+                      r.viewer?.canAccept &&
                       !isRequester && (
                         <button
                           type="button"
@@ -861,18 +869,16 @@ export default function App() {
                         </button>
                       )}
 
-                    {user &&
-                      isRequester &&
-                      status === "accepted" && (
-                        <button
-                          type="button"
-                          className="button secondary small"
-                          disabled={busy}
-                          onClick={() => markFulfilled(r._id)}
-                        >
-                          Confirm completed
-                        </button>
-                      )}
+                    {user && isRequester && status === "accepted" && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        disabled={busy}
+                        onClick={() => markFulfilled(r._id)}
+                      >
+                        Confirm completed
+                      </button>
+                    )}
 
                     {user &&
                       isRequester &&
@@ -913,8 +919,7 @@ export default function App() {
 
               {(() => {
                 const id = selectedRequest._id;
-                const details =
-                  requestDetails[id] || selectedRequest;
+                const details = requestDetails[id] || selectedRequest;
 
                 return (
                   <>
@@ -944,36 +949,34 @@ export default function App() {
                         : details.status}
                     </p>
 
-                    {details.contacts &&
-                      details.viewer?.isParticipant && (
-                        <>
-                          <h3>Matched contact information</h3>
-                          <div className="contact-grid">
-                            {renderContact(
-                              details.contacts.requester,
-                              "Requester"
-                            )}
-                            {renderContact(
-                              details.contacts.donor,
-                              "Matched donor"
-                            )}
-                          </div>
-                        </>
-                      )}
+                    {details.contacts && details.viewer?.isParticipant && (
+                      <>
+                        <h3>Matched contact information</h3>
+                        <div className="contact-grid">
+                          {renderContact(
+                            details.contacts.requester,
+                            "Requester",
+                          )}
+                          {renderContact(
+                            details.contacts.donor,
+                            "Matched donor",
+                          )}
+                        </div>
+                      </>
+                    )}
 
-                    {details.status === "accepted" &&
-                      !details.contacts && (
-                        <p className="contact-note">
-                          This request is matched, but contact information
-                          was not returned by the server. Check the backend
-                          authorization and contact serialization.
-                        </p>
-                      )}
+                    {details.status === "accepted" && !details.contacts && (
+                      <p className="contact-note">
+                        This request is matched, but contact information was not
+                        returned by the server. Check the backend authorization
+                        and contact serialization.
+                      </p>
+                    )}
 
                     {details.status === "open" && (
                       <p className="contact-note">
-                        Contact details become available to the requester
-                        and matched donor after acceptance.
+                        Contact details become available to the requester and
+                        matched donor after acceptance.
                       </p>
                     )}
 
@@ -994,8 +997,8 @@ export default function App() {
               })()}
 
               <p className="contact-note">
-                Confirm arrangements directly with the hospital or blood
-                bank. BloodLink does not verify medical compatibility.
+                Confirm arrangements directly with the hospital or blood bank.
+                BloodLink does not verify medical compatibility.
               </p>
             </div>
           </section>
@@ -1006,10 +1009,10 @@ export default function App() {
           <div>
             <h3>Care first. Always.</h3>
             <p>
-              BloodLink is a community connection tool, not a medical
-              service. A licensed hospital or blood bank must verify donor
-              eligibility, testing, compatibility, and arrangements. Never
-              delay emergency care while waiting for a response.
+              BloodLink is a community connection tool, not a medical service. A
+              licensed hospital or blood bank must verify donor eligibility,
+              testing, compatibility, and arrangements. Never delay emergency
+              care while waiting for a response.
             </p>
           </div>
         </section>

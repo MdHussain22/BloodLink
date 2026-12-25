@@ -1,22 +1,29 @@
 import { Router } from "express";
-import Notification from "../models/Notification.js";
+import { one, pool } from "../config/db.js";
 import { requireAuth } from "../middleware/auth.js";
-
 const router = Router();
-router.get("/", requireAuth, async (req, res, next) => {
+router.use(requireAuth);
+router.get("/", async (req, res, next) => {
   try {
-    const notifications = await Notification.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(100);
-    res.json({ notifications });
-  } catch (err) { next(err); }
-});
-router.patch("/:id/read", requireAuth, async (req, res, next) => {
-  try {
-    const notification = await Notification.findOneAndUpdate(
-      { _id: req.params.id, user: req.user._id },
-      { $set: { readAt: new Date() } }, { new: true }
+    const result = await pool.query(
+      'SELECT _id,title,message,request,"createdAt","readAt" FROM notifications WHERE recipient=$1 ORDER BY "createdAt" DESC LIMIT 100',
+      [req.user.id],
     );
-    if (!notification) return res.status(404).json({ message: "Notification not found" });
+    res.json({ notifications: result.rows });
+  } catch (e) {
+    next(e);
+  }
+});
+router.patch("/:id/read", async (req, res, next) => {
+  try {
+    const notification = await one(
+      'UPDATE notifications SET "readAt"=now() WHERE _id=$1 AND recipient=$2 RETURNING *',
+      [req.params.id, req.user.id],
+    );
+    if (!notification) return res.sendStatus(404);
     res.json({ notification });
-  } catch (err) { next(err); }
+  } catch (e) {
+    next(e);
+  }
 });
 export default router;

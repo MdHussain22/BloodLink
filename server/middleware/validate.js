@@ -4,7 +4,10 @@ export function validate(schema) {
     if (!parsed.success) {
       return res.status(400).json({
         message: "Please check the submitted fields",
-        errors: parsed.error.issues.map(issue => ({ field: issue.path.join("."), message: issue.message }))
+        errors: parsed.error.issues.map((issue) => ({
+          field: issue.path.join("."),
+          message: issue.message,
+        })),
       });
     }
     req.body = parsed.data;
